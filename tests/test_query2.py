@@ -20,6 +20,8 @@ from aw_query.query2 import (
     QVariable,
     _parse_token,
     _split_query_statements,
+    create_namespace,
+    parse,
 )
 
 from .utils import TempTestBucket, param_datastore_objects
@@ -1190,3 +1192,43 @@ def test_query2_flood_with_pulsetime(datastore):
         assert len(result_pulsetime) == 1
     finally:
         datastore.delete_bucket(bid)
+
+
+def test_query2_string_ending_in_an_escaped_backslash():
+    """A rule whose regex ends in a literal backslash, such as a Windows path,
+    must not stop the string from closing.
+
+    aw-webui halves the doubled backslashes JSON.stringify adds, so the rule text
+    C:\\ arrives as "C:\\" - two backslashes before the closing quote, which
+    used to be read as an escaped quote and left the string open. See
+    https://github.com/ActivityWatch/aw-core/issues/231
+    """
+    ns = create_namespace()
+    # the separator matters: with one after the string, the open quote used to
+    # swallow it and the tokenizer raised Failed to parse string
+    (t, token), rest = _parse_token('"C:\\\\", 1', ns)
+    assert t == QString
+    assert token == '"C:\\\\"'
+    assert rest == ", 1"
+    assert QString.parse(token, ns).value == "C:\\"
+
+    var, val = parse('RETURN = "C:\\\\"', ns)
+    assert val.value == "C:\\"
+
+
+def test_query2_keeps_an_escaped_quote_inside_a_string():
+    """The even run of backslashes can also mean an escaped quote inside the
+    string, which has to keep parsing exactly as it did before."""
+    ns = create_namespace()
+    # rule text foo\\"bar
+    var, val = parse('RETURN = "foo\\\\"bar"', ns)
+    assert val.value == 'foo\\"bar'
+
+    # rule text \\"Draft\\"
+    var, val = parse('RETURN = "\\\\"Draft\\\\""', ns)
+    assert val.value == '\\"Draft\\"'
+
+
+def test_query2_splits_statements_after_a_string_ending_in_a_backslash():
+    statements = _split_query_statements('RETURN = "C:\\\\"; RETURN = 1')
+    assert statements == ['RETURN = "C:\\\\"', " RETURN = 1"]

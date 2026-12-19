@@ -90,6 +90,43 @@ class QVariable(QToken):
         return token, string[len(token) :]
 
 
+def _closes_string(string: str, index: int) -> bool:
+    """Whether the quote at `index` ends the string it is in.
+
+    It does when the rest of the input is empty, or starts with something that can
+    follow a completed string: a list, dict or argument separator, or the colon
+    after a dict key. Anything else can only be more of the string, so the quote
+    was an escaped one inside it.
+    """
+    rest = string[index + 1 :].lstrip()
+    return not rest or rest[0] in ",]}:;"
+
+
+def _string_end(string: str, start: int) -> int:
+    """Index of the quote closing the string that opens at `start`, or -1 if it
+    never closes.
+
+    A quote is escaped by an odd run of backslashes. An even run of two or more is
+    ambiguous: "C:\\" ends in an escaped backslash, while "foo\\"bar" carries an
+    escaped quote, and only what follows the quote tells them apart.
+    """
+    quotes_type = string[start]
+    backslashes = 0
+    for index in range(start + 1, len(string)):
+        char = string[index]
+        if char == "\\":
+            backslashes += 1
+            continue
+        if char == quotes_type:
+            escaped = backslashes % 2 == 1
+            if not escaped and backslashes >= 2 and not _closes_string(string, index):
+                escaped = True
+            if not escaped:
+                return index
+        backslashes = 0
+    return -1
+
+
 class QString(QToken):
     def __init__(self, value):
         self.value = value
@@ -110,19 +147,12 @@ class QString(QToken):
         quotes_type = string[0]
         if quotes_type != '"' and quotes_type != "'":
             return token, string
-        token += quotes_type
-        prev_char = None
-        for char in string[1:]:
-            token += char
-            if (
-                char == quotes_type and prev_char != "\\"
-            ):  # escape quote_type with backslash
-                break
-            prev_char = char
-        if token[-1] != quotes_type or len(token) < 2:
+        end = _string_end(string, 0)
+        if end < 0:
             # Unclosed string?
             raise QueryParseException("Failed to parse string")
-        return token, string[len(token) :]
+        token = string[: end + 1]
+        return token, string[end + 1 :]
 
 
 class QFunction(QToken):
@@ -440,23 +470,25 @@ def _split_query_statements(query: str) -> List[str]:
     """Split query into statements on semicolons, ignoring semicolons inside string literals."""
     statements = []
     current = ""
-    in_single_quote = False
-    in_double_quote = False
-    prev_char = None
-
-    for char in query:
-        if char == "'" and prev_char != "\\" and not in_double_quote:
-            in_single_quote = not in_single_quote
-            current += char
-        elif char == '"' and prev_char != "\\" and not in_single_quote:
-            in_double_quote = not in_double_quote
-            current += char
-        elif char == ";" and not in_single_quote and not in_double_quote:
+    index = 0
+    while index < len(query):
+        char = query[index]
+        if char == '"' or char == "'":
+            end = _string_end(query, index)
+            if end < 0:
+                # An unclosed string runs to the end of the query; parsing it
+                # reports the error.
+                current += query[index:]
+                break
+            current += query[index : end + 1]
+            index = end + 1
+            continue
+        if char == ";":
             statements.append(current)
             current = ""
         else:
             current += char
-        prev_char = char
+        index += 1
 
     if current:
         statements.append(current)
